@@ -1,0 +1,67 @@
+{
+  "name": "@lidaiyue/dsh-run",
+  "version": "0.1.0",
+  "description": "Minimal app runner for DeepSeek Harness Web: detects app type and starts/restarts/stops it in macOS Terminal.app (new tab via Cmd+T when a window is already open).",
+  "type": "module",
+  "engines": {
+    "node": ">=22.19.0"
+  },
+  "main": "lib/index.js",
+  "exports": {
+    ".": "./lib/index.js",
+    "./client": "./lib/client.js",
+    "./package.json": "./package.json"
+  },
+  "files": [
+    "lib",
+    "cordis.patch.yml",
+    "README.md",
+    "LICENSE"
+  ],
+  "publishConfig": {
+    "access": "public",
+    "registry": "https://registry.npmjs.org/"
+  },
+  "dsh": {
+    "bundle": {
+      "patch": "./cordis.patch.yml"
+    },
+    "client": {
+      "platform": "web",
+      "immediately": true,
+      "inject": [
+        "@deepseek-ai/dsh-client-ui-renderer",
+        "@deepseek-ai/dsh-client-ui-session"
+      ]
+    }
+  },
+  "license": "MIT",
+  "author": "lidaiyue",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/lidaiyue/dsh-run.git"
+  },
+  "keywords": [
+    "dsh",
+    "dsh-plugin",
+    "deepseek-harness",
+    "run",
+    "terminal",
+    "macos"
+  ],
+  "peerDependencies": {
+    "react": "^18.2.0 || ^19.3.1",
+    "react-dom": "^18.2.0 || ^19.3.1"
+  },
+  "peerDependenciesMeta": {
+    "react": {
+      "optional": true
+    },
+    "react-dom": {
+      "optional": true
+    }
+  },
+  "scripts": {
+    "test": "node --test test/*.test.mjs"
+  }
+}

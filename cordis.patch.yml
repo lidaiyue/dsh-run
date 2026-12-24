@@ -1,0 +1,6 @@
+# dsh-run bundle patch: mounts the minimal Terminal runner panel into any DSH
+# profile that lists this package in `dsh.profile.bundles`
+# (or installs it via `dsh plugin add`).
+- insert:
+    - id: dsh-run
+      name: '@lidaiyue/dsh-run'
