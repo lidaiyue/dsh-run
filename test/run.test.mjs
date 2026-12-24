@@ -213,3 +213,39 @@ test("server rejects symlinked appDir escaping workspace", async () => {
     });
   });
 });
+
+test("client bundle persists custom commands and supports zh/en translations", async () => {
+  const vm = await import("node:vm");
+  const code = await fs.readFile(new URL("../lib/client.js", import.meta.url), "utf8");
+  const store = new Map();
+  let loadedMod = null;
+  const sandbox = {
+    window: {
+      localStorage: {
+        getItem: (k) => (store.has(k) ? store.get(k) : null),
+        setItem: (k, v) => { store.set(k, String(v)); },
+        removeItem: (k) => { store.delete(k); },
+      },
+      __ModuleLoader__: {
+        load(spec) {
+          loadedMod = spec.factory((name) => {
+            if (name === "react") return { createElement: () => null, useState: () => [null, () => {}], useRef: () => ({}), useEffect: () => {}, useCallback: (f) => f };
+            return {};
+          });
+        },
+      },
+    },
+  };
+  vm.runInNewContext(code, sandbox);
+  assert.ok(loadedMod);
+  loadedMod.saveCommandOverride("/ws/demo", "api", "mvn spring-boot:run -Dspring-boot.run.profiles=dev", "mvn spring-boot:run");
+  assert.deepEqual({ ...loadedMod.loadSavedCommands("/ws/demo") }, {
+    api: "mvn spring-boot:run -Dspring-boot.run.profiles=dev",
+  });
+  // Resetting back to default clears the persisted override.
+  loadedMod.saveCommandOverride("/ws/demo", "api", "mvn spring-boot:run", "mvn spring-boot:run");
+  assert.deepEqual({ ...loadedMod.loadSavedCommands("/ws/demo") }, {});
+  assert.equal(loadedMod.translate("zh", "resetDefault"), "恢复默认");
+  assert.equal(loadedMod.translate("en", "resetDefault"), "Reset");
+  assert.equal(loadedMod.translate("en", "runningCount", { n: 2 }), "2 running");
+});
