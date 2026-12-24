@@ -3,8 +3,20 @@ import assert from "node:assert/strict";
 import fs from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
+import { Readable } from "node:stream";
+import { spawn } from "node:child_process";
 import { detectWorkspaceApps } from "../lib/detect.js";
-import { appleScriptString, buildAppleScript, buildRunnerScript, shellQuote } from "../lib/terminal.js";
+import {
+  appleScriptString,
+  buildAppleScript,
+  buildRunnerScript,
+  isPidAlive,
+  killTree,
+  parseProcessTree,
+  shellQuote,
+  shouldUseFastSpring,
+} from "../lib/terminal.js";
+import { apply as applyServer } from "../lib/server.js";
 
 async function withTempDir(fn) {
   const dir = await fs.mkdtemp(path.join(os.tmpdir(), "dsh-run-test-"));
@@ -75,11 +87,129 @@ test("detects multi-module Maven Spring Boot runnable modules", async () => {
 test("escapes shell and AppleScript strings safely", () => {
   assert.equal(shellQuote("it's a test"), "'it'\\''s a test'");
   assert.equal(appleScriptString('say "hi" \\ bye'), '"say \\"hi\\" \\\\ bye"');
-  const script = buildAppleScript("sh '/tmp/a.sh'");
+  assert.equal(appleScriptString("a\nb\rc"), '"a" & linefeed & "b" & return & "c"');
+  const script = buildAppleScript("sh '/tmp/a.sh'", "/dev/ttys001");
   assert.match(script, /keystroke "t" using command down/);
   assert.match(script, /window-fallback:/);
+  assert.match(script, /if \(tty of _t\) is "\/dev\/ttys001" and \(busy of _t\) is false then/);
   const runner = buildRunnerScript({ appDir: "/tmp/my app", command: "npm run dev", label: "web", pidFile: "/tmp/a.pid" });
   assert.match(runner, /cd '\/tmp\/my app'/);
   assert.match(runner, /PID_FILE='\/tmp\/a\.pid'/);
   assert.match(runner, /trap 'rm -f "\$PID_FILE"' EXIT/);
+});
+
+test("shouldUseFastSpring respects customized commands and explicit flag", () => {
+  const base = {
+    appType: "spring-maven",
+    mainClass: "com.demo.App",
+    defaultCommand: "mvn spring-boot:run -Dmaven.test.skip=true",
+  };
+  assert.equal(shouldUseFastSpring({ ...base, command: base.defaultCommand }), true);
+  assert.equal(
+    shouldUseFastSpring({ ...base, command: "mvn spring-boot:run -Dspring-boot.run.profiles=dev" }),
+    false,
+  );
+  assert.equal(
+    shouldUseFastSpring({ ...base, command: base.defaultCommand, fastSpring: false }),
+    false,
+  );
+  assert.equal(
+    shouldUseFastSpring({ ...base, command: "custom-cmd", fastSpring: true }),
+    true,
+  );
+});
+
+test("parseProcessTree returns multi-level descendants bottom-up", () => {
+  const psOutput = [
+    "  100    1",
+    "  101  100",
+    "  102  101",
+    "  103  101",
+    "  104  100",
+    "  200    1",
+  ].join("\n");
+  assert.deepEqual(parseProcessTree(psOutput, 100), [102, 103, 101, 104]);
+});
+
+test("killTree terminates nested grandchild processes", async () => {
+  const child = spawn(
+    process.execPath,
+    [
+      "-e",
+      `const { spawn } = require("node:child_process");
+       const gc = spawn(process.execPath, ["-e", "setInterval(() => {}, 10000)"], { stdio: "ignore" });
+       process.stdout.write(String(gc.pid) + "\\n");
+       setInterval(() => {}, 10000);`,
+    ],
+    { stdio: ["ignore", "pipe", "ignore"] },
+  );
+  let grandchildPid = 0;
+  try {
+    grandchildPid = await new Promise((resolve, reject) => {
+      let buf = "";
+      const timer = setTimeout(() => reject(new Error("timeout waiting for grandchild pid")), 5000);
+      child.stdout.on("data", (chunk) => {
+        buf += chunk.toString("utf8");
+        if (buf.includes("\n")) {
+          clearTimeout(timer);
+          resolve(Number.parseInt(buf.trim(), 10));
+        }
+      });
+    });
+    assert.ok(isPidAlive(child.pid));
+    assert.ok(isPidAlive(grandchildPid));
+    await killTree(child.pid, "TERM");
+    const deadline = Date.now() + 3000;
+    while (Date.now() < deadline && (isPidAlive(child.pid) || isPidAlive(grandchildPid))) {
+      await new Promise((r) => setTimeout(r, 50));
+    }
+    assert.equal(isPidAlive(child.pid), false);
+    assert.equal(isPidAlive(grandchildPid), false);
+  } finally {
+    try { if (grandchildPid > 0) process.kill(grandchildPid, "SIGKILL"); } catch {}
+    try { child.kill("SIGKILL"); } catch {}
+  }
+});
+
+test("server rejects symlinked appDir escaping workspace", async () => {
+  await withTempDir(async (workspace) => {
+    await withTempDir(async (outside) => {
+      const linkDir = path.join(workspace, "escape-link");
+      await fs.symlink(outside, linkDir);
+      let handler = null;
+      const ctx = {
+        inject(_names, cb) {
+          cb({
+            effect(fn) { fn(); },
+            webServer: { register(route) { handler = route.handler; return () => {}; } },
+          });
+        },
+      };
+      applyServer(ctx, { check: async () => ({ ok: true }) });
+      const res = await new Promise((resolve) => {
+        const req = Readable.from([Buffer.from(JSON.stringify({ cwd: workspace, appDir: linkDir, command: "echo hi" }))]);
+        req.method = "POST";
+        req.url = "/plugins/dsh-run/start";
+        req.headers = {
+          "content-type": "application/json",
+          host: "127.0.0.1:3000",
+          origin: "http://127.0.0.1:3000",
+          "sec-fetch-site": "same-origin",
+        };
+        const chunks = [];
+        const reply = {
+          writableEnded: false,
+          writeHead(status) { this.status = status; },
+          end(buf) {
+            this.writableEnded = true;
+            chunks.push(Buffer.from(buf || ""));
+            resolve({ status: this.status, body: JSON.parse(Buffer.concat(chunks).toString() || "{}") });
+          },
+        };
+        handler(req, reply);
+      });
+      assert.equal(res.status, 403);
+      assert.equal(res.body.error, "outside");
+    });
+  });
 });
