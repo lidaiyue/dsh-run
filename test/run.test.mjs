@@ -12,15 +12,22 @@ import {
   appleScriptString,
   buildAppleScript,
   buildFastSpringBody,
+  buildFastSpringBodyWin,
   buildRunnerScript,
+  buildWindowsRunnerScript,
+  buildWindowsTerminalArgs,
+  cmdQuote,
   ensureSafeStateDir,
+  escapeWtArg,
   getStatus,
   isExistingSafeStateDir,
   isExpectedRunnerCommand,
   isOwnedRunnerPid,
   isPidAlive,
+  isPlatformSupported,
   killTree,
   parseProcessTree,
+  psQuote,
   shellQuote,
   shouldUseFastSpring,
   stopApp,
@@ -937,5 +944,160 @@ test("findSpringBootMainClass still finds *Application.java beyond 300 other Jav
     const apps = await detectWorkspaceApps(dir);
     assert.equal(apps.length, 1);
     assert.equal(apps[0].mainClass, "z.boot.ZzzApplication");
+  });
+});
+
+test("Windows platform support: isPlatformSupported, quoting, wt.exe args, and runner script", () => {
+  assert.equal(isPlatformSupported("darwin"), true);
+  assert.equal(isPlatformSupported("win32"), true);
+  assert.equal(isPlatformSupported("linux"), false);
+
+  assert.equal(psQuote("it's a \u2019test\u2018"), "'it''s a \u2019\u2019test\u2018\u2018'");
+  assert.equal(cmdQuote('my "mod"'), '"my ""mod"""');
+  assert.equal(escapeWtArg("a;b;c"), "a\\;b\\;c");
+
+  const wtArgs = buildWindowsTerminalArgs("C:\\Users\\a;b\\Temp\\dsh-run\\abc.ps1", "web;dev\x07\x1b[31m");
+  assert.deepEqual(wtArgs, [
+    "-w",
+    "0",
+    "new-tab",
+    "--title",
+    "web\\;dev[31m",
+    "powershell.exe",
+    "-NoLogo",
+    "-NoProfile",
+    "-ExecutionPolicy",
+    "Bypass",
+    "-File",
+    "C:\\Users\\a\\;b\\Temp\\dsh-run\\abc.ps1",
+  ]);
+
+  const runner = buildWindowsRunnerScript({
+    appDir: "C:\\work\\my app",
+    command: "mvn -pl api -am install && mvn -pl api spring-boot:run",
+    label: "Spring Boot\x07",
+    pidFile: "C:\\Temp\\a.pid",
+  });
+  assert.equal(runner.startsWith("\uFEFF"), true);
+  assert.match(runner, /Set-Location -LiteralPath \$appDir/);
+  assert.match(runner, /\$appDir = 'C:\\work\\my app'/);
+  assert.match(runner, /\$psi\.Arguments = '\/d \/s \/c "' \+ \$CommandText \+ '"'/);
+  assert.match(runner, /WriteAllText\(\$pidFile, "\$PID`n", \$utf8NoBom\)/);
+  assert.match(runner, /Remove-Item -LiteralPath \$pidFile -Force/);
+  assert.equal(/[\x00-\x08\x0b\x0c\x0e-\x1f\x7f-\x9f]/.test(runner), false);
+});
+
+test("Windows fastSpring runner script uses semicolon classpath, argfile for long cp, and validates inputs", () => {
+  const lines = buildFastSpringBodyWin({
+    appDir: "C:\\work\\demo",
+    moduleRel: "services/api",
+    mainClass: "com.demo.ApiApp",
+    cpFile: "C:\\Temp\\demo.cp",
+    stampFile: "C:\\Temp\\demo.stamp",
+    argFile: "C:\\Temp\\demo.argfile",
+  });
+  const body = lines.join("\n");
+  assert.match(body, /\.\\mvnw\.cmd/);
+  assert.match(body, /-pl "services\/api"/);
+  assert.match(body, /"\$modClasses;\$cpText"/);
+  assert.match(body, /dependency:build-classpath/);
+  assert.match(body, /-MaxDepth 6/);
+  assert.match(body, /"@' \+ \$argFile \+ '" '/);
+
+  assert.throws(
+    () => buildFastSpringBodyWin({ appDir: "C:\\work", mainClass: "-jar", cpFile: "C:\\c", stampFile: "C:\\s" }),
+    /invalid-main-class/,
+  );
+  assert.throws(
+    () => buildFastSpringBodyWin({ appDir: "C:\\work", mainClass: "com.App", moduleRel: "..\\evil", cpFile: "C:\\c", stampFile: "C:\\s" }),
+    /invalid-module-rel/,
+  );
+  assert.throws(
+    () => buildFastSpringBodyWin({ appDir: "C:\\work", mainClass: "com.App", javaVersion: "17;calc", cpFile: "C:\\c", stampFile: "C:\\s" }),
+    /invalid-java-version/,
+  );
+});
+
+test("Windows detection prefers mvnw.cmd, gradlew.bat, python, and cmd-quotes unsafe Maven modules", async () => {
+  await withTempDir(async (dir) => {
+    // Maven with mvnw.cmd + multi-module unsafe name
+    const mvnDir = path.join(dir, "mvn-app");
+    await fs.mkdir(path.join(mvnDir, "api;mod", "src", "main", "java", "com", "demo"), { recursive: true });
+    await fs.writeFile(path.join(mvnDir, "mvnw.cmd"), "@echo off\r\n");
+    await fs.writeFile(
+      path.join(mvnDir, "pom.xml"),
+      `<project>
+        <packaging>pom</packaging>
+        <modules><module>api;mod</module></modules>
+      </project>`,
+    );
+    await fs.writeFile(path.join(mvnDir, "api;mod", "pom.xml"), "<project><artifactId>win-api</artifactId></project>");
+    await fs.writeFile(
+      path.join(mvnDir, "api;mod", "src", "main", "java", "com", "demo", "App.java"),
+      "@SpringBootApplication\npublic class App {}",
+    );
+
+    // Gradle with gradlew.bat
+    const gradleDir = path.join(dir, "gradle-app");
+    await fs.mkdir(gradleDir, { recursive: true });
+    await fs.writeFile(path.join(gradleDir, "gradlew.bat"), "@echo off\r\n");
+    await fs.writeFile(path.join(gradleDir, "build.gradle"), "plugins { id 'org.springframework.boot' }");
+
+    // Python Django
+    const pyDir = path.join(dir, "py-app");
+    await fs.mkdir(pyDir, { recursive: true });
+    await fs.writeFile(path.join(pyDir, "manage.py"), "");
+
+    const apps = await detectWorkspaceApps(dir, { platform: "win32" });
+    const byType = Object.fromEntries(apps.map((a) => [a.type, a]));
+    assert.match(byType["spring-maven"].command, /^\.\\mvnw\.cmd -pl "api;mod" -am install -Dmaven\.test\.skip=true && \.\\mvnw\.cmd -pl "api;mod" spring-boot:run -Dmaven\.test\.skip=true$/);
+    assert.equal(byType["spring-gradle"].command, ".\\gradlew.bat bootRun");
+    assert.equal(byType["django"].command, "python manage.py runserver");
+  });
+});
+
+test("Windows runner command matching handles quoted paths and case-insensitivity while enforcing boundaries", () => {
+  const runner = "C:\\Users\\John Doe\\AppData\\Local\\Temp\\dsh-run-John\\abc123.ps1";
+  assert.equal(
+    isExpectedRunnerCommand(
+      'powershell.exe -NoLogo -NoProfile -ExecutionPolicy Bypass -File "c:\\users\\john doe\\appdata\\local\\temp\\dsh-run-john\\abc123.ps1"',
+      runner,
+      [],
+      "win32",
+    ),
+    true,
+  );
+  assert.equal(
+    isExpectedRunnerCommand(
+      'powershell.exe -File "C:\\Users\\John Doe\\AppData\\Local\\Temp\\dsh-run-John\\abc123.ps1.bak"',
+      runner,
+      [],
+      "win32",
+    ),
+    false,
+  );
+  assert.equal(
+    isExpectedRunnerCommand(
+      'powershell.exe -File "C:\\Users\\John Doe\\AppData\\Local\\Temp\\dsh-run-John\\abc123.ps1"extra',
+      runner,
+      [],
+      "win32",
+    ),
+    false,
+  );
+});
+
+test("ensureSafeStateDir and isExistingSafeStateDir allow non-0700 dirs on win32 but still reject symlinks", async () => {
+  await withTempDir(async (dir) => {
+    const normal = path.join(dir, "win-dir");
+    const link = path.join(dir, "win-link");
+    await fs.mkdir(normal, { mode: 0o755 });
+    await fs.chmod(normal, 0o755);
+    await fs.symlink(normal, link);
+
+    assert.equal(await isExistingSafeStateDir(normal, "win32"), true);
+    await ensureSafeStateDir(normal, "win32");
+    assert.equal(await isExistingSafeStateDir(link, "win32"), false);
+    await assert.rejects(() => ensureSafeStateDir(link, "win32"), /unsafe-state-dir/);
   });
 });

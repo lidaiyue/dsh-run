@@ -1,7 +1,7 @@
 {
   "name": "@lidaiyue/dsh-run",
   "version": "0.1.0",
-  "description": "Minimal app runner for DeepSeek Harness Web: detects app type and starts/restarts/stops it in macOS Terminal.app (new tab via Cmd+T when a window is already open).",
+  "description": "Minimal app runner for DeepSeek Harness Web: detects app type and starts/restarts/stops it in macOS Terminal.app or Windows Terminal / PowerShell.",
   "type": "module",
   "engines": {
     "node": ">=22.19.0"
@@ -47,7 +47,8 @@
     "deepseek-harness",
     "run",
     "terminal",
-    "macos"
+    "macos",
+    "windows"
   ],
   "peerDependencies": {
     "react": "^18.2.0 || ^19.3.1",
