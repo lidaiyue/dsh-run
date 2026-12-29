@@ -1,0 +1,6 @@
+{
+  "meta": {
+    "title": "应用运行器",
+    "description": "DSH 轻量应用运行器：自动识别项目类型，在 macOS Terminal 或 Windows Terminal 中一键启停重启。"
+  }
+}

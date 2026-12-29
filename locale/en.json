@@ -1,0 +1,6 @@
+{
+  "meta": {
+    "title": "App Runner",
+    "description": "Minimal app runner for DSH Web: detects app type and starts/restarts/stops it in macOS Terminal.app or Windows Terminal."
+  }
+}
